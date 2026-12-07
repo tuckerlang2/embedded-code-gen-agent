@@ -492,3 +492,41 @@ Reconstructed from the actual code + an external record of the session.)
   confirm LB/RB button indices, compile+flash, bench-test actuator
   watchdog) -- plus now also confirm each sensor's wiring matches the
   gated-power pinout before first power-up.
+
+## 2026-12-07 — Session 14: pushed dual-actuator build, raised extend angle to max travel
+- Pushed the full 2026-11-28/29 dual-actuator + GPIO-gated-soil-power
+  work to GitHub (`7f691b8`) -- it had been sitting uncommitted locally
+  since Session 13, which would have blocked the Pi from pulling it.
+- User confirmed: only actuator 1 is physically installed right now;
+  decided NOT to add any firmware special-casing for actuator 2's
+  absence (it's electrically harmless as analyzed -- floating PWM
+  output, home pin reads permanently not-home via internal pulldown,
+  floating ADC noise on its soil channel -- just a ~3s longer boot and
+  meaningless actuator-2 telemetry/log rows until it's wired).
+- User reported `EXTEND_ANGLE`=90 (placeholder) wasn't reaching far
+  enough into the ground and estimated needing "2.5x" more throw.
+  Looked up the SG90 datasheet rather than doing the arithmetic blind:
+  confirmed it's a standard positional servo physically limited to
+  180 degrees total travel (1-2ms pulse width = 0-180), not a
+  continuous-rotation unit -- so a literal 90*2.5=225 target is not
+  achievable regardless of firmware. Asked whether the real fix was a
+  mis-set extend target, a different home position, or a mechanical
+  (gearing/bracket) change. **User's answer: test the physical limit
+  directly** -- set `extendAngle` to 180 (max SG90 travel) for both
+  actuators and observe, while separately reworking the sensor
+  bracket/mount to get the rest of the needed reach mechanically.
+  (Retract is unaffected -- it's already home-switch-bounded, not a
+  fixed angle target, so no change was needed there.)
+- Updated `esp32_firmware.ino`: `extendAngle` 90 -> 180 for both
+  actuators (actuator 2 updated too for consistency/when it's
+  eventually installed, even though only actuator 1 is wired).
+  Flagged explicitly as a deliberate limit-test, not a confirmed-safe
+  value — running the servo to exactly 180 every cycle leaves no
+  margin against its own internal end-stop; watch for stalling/
+  buzzing at full extend and back off (170-175) if so.
+  `retractStepSign` is unchanged and still unconfirmed.
+- Next step: flash this (compile steps in README unchanged), observe
+  actuator 1's first real extend/retract cycle closely (margin at full
+  extend, and whether the still-unconfirmed `retractStepSign` drives
+  toward home or away from it), then revisit the sensor bracket design
+  separately for additional mechanical reach.

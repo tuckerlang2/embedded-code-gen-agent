@@ -49,12 +49,15 @@
  * compatible API backed by the ESP32's LEDC PWM peripheral.
  *
  * IMPORTANT, UNRESOLVED before trusting this on real hardware:
- * ACTUATOR_EXTEND_ANGLE / ACTUATOR_RETRACT_STEP_SIGN below are still
- * UNCONFIRMED placeholders for BOTH actuators, carried forward from the
- * bench project where they were never jog-tested. Jog each actuator
- * manually and set real values per-unit before relying on this on the
- * rover -- a wrong sign drives an actuator into its hard stop instead of
- * toward home.
+ * ACTUATOR_RETRACT_STEP_SIGN is still an UNCONFIRMED placeholder for
+ * BOTH actuators (carried forward from the bench project, never
+ * independently jog-tested on the rover-mounted unit) -- a wrong sign
+ * drives an actuator into its hard stop instead of toward home.
+ * extendAngle was raised to 180 (max SG90 travel) on 2026-12-07 as a
+ * deliberate "test the physical limit" choice, not a confirmed-safe
+ * final value -- see the actuators[] initializer below for why, and
+ * watch for stalling/buzzing at full extend (margin, not direction,
+ * is the open question there).
  */
 
 #include <ESP32Servo.h>
@@ -225,14 +228,26 @@ struct Actuator {
   unsigned long lastSoilSampleMillis;
 };
 
+// 2026-12-07: EXTEND_ANGLE raised from the original 90 placeholder to
+// 180 (max servo travel) -- the 90 target wasn't reaching far enough
+// into the ground, and the user explicitly chose to test the servo's
+// full physical range rather than guess an intermediate value. This is
+// a deliberate "try the limit and observe" test, not a confirmed-safe
+// final value: commanding exactly 180 every extend means running right
+// up against the SG90's own internal end-stop on every cycle, with no
+// margin -- watch for the servo stalling/buzzing at the end of travel
+// (motor straining against its own gear train, not the mechanism) and
+// back off a few degrees (e.g. 170-175) if so. The user is separately
+// reconsidering the sensor bracket/mount to get more physical reach
+// rather than relying on firmware alone.
 Actuator actuators[2] = {
   { "ACT1", ACTUATOR1_SERVO_PIN, ACTUATOR1_HOME_PIN, ACTUATOR1_SOIL_ADC_PIN,
-    ACTUATOR1_SOIL_POWER_PIN, Servo(), /*extendAngle=*/90, /*retractStepSign=*/-1,
+    ACTUATOR1_SOIL_POWER_PIN, Servo(), /*extendAngle=*/180, /*retractStepSign=*/-1,
     /*currentAngle=*/90, M_IDLE, 0, 0, 0, false,
     /*lastSoilRaw=*/0, /*soilSampling=*/false, /*soilSampleStartMillis=*/0,
     /*lastSoilSampleMillis=*/0 },
   { "ACT2", ACTUATOR2_SERVO_PIN, ACTUATOR2_HOME_PIN, ACTUATOR2_SOIL_ADC_PIN,
-    ACTUATOR2_SOIL_POWER_PIN, Servo(), /*extendAngle=*/90, /*retractStepSign=*/-1,
+    ACTUATOR2_SOIL_POWER_PIN, Servo(), /*extendAngle=*/180, /*retractStepSign=*/-1,
     /*currentAngle=*/90, M_IDLE, 0, 0, 0, false,
     /*lastSoilRaw=*/0, /*soilSampling=*/false, /*soilSampleStartMillis=*/0,
     /*lastSoilSampleMillis=*/0 },
