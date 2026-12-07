@@ -530,3 +530,12 @@ Reconstructed from the actual code + an external record of the session.)
   extend, and whether the still-unconfirmed `retractStepSign` drives
   toward home or away from it), then revisit the sensor bracket design
   separately for additional mechanical reach.
+
+## 2026-12-07 — Session 15: backed extend angle off from max to 172 before first real test
+- Before ever running the 180-degree (true max SG90 travel) extend
+  value on real hardware, user preemptively backed it off to **172**
+  for margin against the servo's own internal end-stop, matching the
+  170-175 range already flagged as the fallback in Session 14's notes.
+  Updated `esp32_firmware.ino` (both actuators, for consistency) and
+  `README.md` accordingly. Still not a confirmed-safe final value —
+  first real extend/retract cycle on actuator 1 hasn't happened yet.

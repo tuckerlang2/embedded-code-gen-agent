@@ -340,16 +340,15 @@ on an analog pin, not a digital input — confirm which before wiring.
   bigger physical event than on the original 2-motor one.)
 
 ## Before trusting the dual soil-probe actuators (2026-11-28 build)
-- `extendAngle` raised to 180 (max SG90 travel) on 2026-12-07 — the
-  original 90 placeholder wasn't reaching far enough into the ground.
-  This is a deliberate "test the physical limit" choice (only actuator
-  1 is installed; the user's own mount is confirmed identical to the
-  validated bench rig), not a confirmed-safe final value: commanding
-  exactly 180 every cycle means no margin against the SG90's own
-  internal end-stop. Watch for stalling/buzzing at full extend on
-  first real test — back off a few degrees (170-175) if so. Separately,
-  the sensor bracket/mount itself may need rework to get the rest of
-  the desired physical reach — a mechanical change, not a firmware one.
+- `extendAngle` raised from 90 toward max SG90 travel on 2026-12-07 —
+  the original 90 placeholder wasn't reaching far enough into the
+  ground. Set to **172** (not the true max of 180), preemptively backed
+  off for margin against the SG90's own internal end-stop, before ever
+  running it at 180 on real hardware. Still not a confirmed-safe final
+  value — watch for stalling/buzzing at full extend on first real test
+  and back off further if so. Separately, the sensor bracket/mount
+  itself may need rework to get the rest of the desired physical
+  reach — a mechanical change, not a firmware one.
 - `retractStepSign` is still an unconfirmed placeholder (-1), carried
   forward from the bench project, never independently jog-tested on
   the rover-mounted unit.
