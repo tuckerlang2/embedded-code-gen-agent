@@ -332,3 +332,163 @@ Reconstructed from the actual code + an external record of the session.)
   (still explicitly deferred per the Session 8 investor-demo decision).
 - Next step: physically wire per `wiring_diagram.md`, do the one
   shared DIP/baud check, then compile/flash/test.
+
+## 2026-11-28 — Session 12: 4WD confirmed driving, bench actuator validated, dual-probe integration (v2), v3 roadmap decided
+- **4WD (Session 10-11 design) confirmed on real hardware.** Physically
+  wired, compiled, flashed, driven. Found and fixed a real wiring
+  defect: front-right motor was reversed -- corrected at the motor
+  leads. `rover-drive.service` and `rover-camera.service` both confirmed
+  auto-starting cleanly on boot (journal logs show clean startup, no
+  manual intervention needed).
+- **Standalone bench project (tack-and-pinion linear actuator, SG90 +
+  home-switch homing + selector switch) fully debugged and validated
+  on real hardware this session** (separate, not-git-tracked bench
+  project -- see earlier context for the full debugging trail: baud
+  mismatch, pin-mode/pull-resistor mixups, selector truth-table
+  corrections, and a real ESP32Servo library bug where `read()` returns
+  `-1` both as its unattached default AND specifically after
+  `write(0)`, which was silently wedging the retract logic). Final fix:
+  track commanded angle in application code, never call `servo.read()`.
+  User confirmed working.
+- **Autonomy architecture discussion (paper only, no hardware bought
+  yet):** chose 360° 2D LiDAR over a TF-Luna array (nav2/SLAM
+  compatibility, `LaserScan` message; explicitly dropped topography/
+  elevation mapping as out of scope -- wrong data dimensionality for a
+  horizontal 2D scan). Compute: user initially proposed splitting
+  compute across the 2 existing Pi Zero 2 W boards (one for drivetrain/
+  IO, one for LiDAR/SLAM) rather than buying a Pi 5. Flagged that this
+  is a real mitigation for compute *contention* with the safety
+  watchdog, but does NOT fix the underlying risk -- SLAM is single-
+  board-bound (can't parallelize one SLAM instance across two hosts),
+  each board is still only a weak quad A53@1GHz/512MB, and splitting
+  adds new WiFi latency/bandwidth cost (scan data has to cross the
+  Pi-to-Pi link) that a single-board design wouldn't have. **User
+  decided not to half-measure this and is stepping up to a Pi 5 for
+  v3** instead of the 2-board split. Also discussed, resolved by
+  existing architecture (no new bus protocol needed): a "communication
+  bus" question for scaling multiple ESP32s/Pis -- current topology is
+  a star (Pi as central coordinator, ESP32s as command-following
+  peripherals, no ESP32-to-ESP32 coordination needed), so USB hub
+  fanout (Pi-to-many-ESP32s) and ROS2/DDS over WiFi (Pi-to-Pi) already
+  cover it; CAN bus/I2C/RS-485 would only matter if ESP32s ever needed
+  direct peer coordination, which they don't currently.
+- **Rover versioning decided:** current build is v2 (4WD + dual
+  soil-probe actuators + data logging, home-WiFi range only). v3,
+  intended as the beta launch, will add: Pi 5 (compute upgrade,
+  decided above), 360° 2D LiDAR, scale from 2 to up to 4 linear
+  actuators, a rover-hosted WiFi access point for operating outside
+  home WiFi range, and longer-range command/telemetry hardware
+  (antennas/controllers not yet chosen) to support autonomous or FPV
+  operation away from home WiFi.
+- **v2 build: integrated the validated bench actuator design into the
+  real rover firmware** (NOT a separate accessories ESP32 -- both
+  actuators live on the existing drivetrain ESP32, alongside the
+  pre-existing single un-homed probe servo/ADC pins, which this
+  replaces). Confirmed with the user: shared control via the same Xbox
+  controller already used to drive (not a physical selector switch),
+  combined-only (one button pair moves both actuators together, to
+  preserve other buttons for camera snapshot/record/home-stub, per the
+  mapping confirmed earlier this session), and both actuators now need
+  home-switch homing (the original single-probe code had none).
+  - New pin assignments, grounded against
+    `hardware_reference/esp32_devkitc_v4.md`'s safe-GPIO/ADC1 lists:
+    actuator 1 (retrofit) keeps its existing servo (GPIO13) and soil
+    ADC (GPIO34) pins, adds a NEW home switch on GPIO4; actuator 2
+    (new) gets servo=GPIO14, soil ADC=GPIO35, home switch=GPIO32.
+  - `esp32_firmware.ino`: ported the bench-validated state machine
+    (interruptible, 250ms dwell-on-reversal, non-blocking `millis()`
+    pacing, `currentAngle` tracked in code rather than trusting
+    `servo.read()`) as a reusable `Actuator` struct, two instances, both
+    homed concurrently on boot before accepting Pi commands. Watchdog
+    extended to also force both actuators idle on Pi-link timeout, not
+    just the drivetrain -- same reasoning as the existing Sabertooth
+    stop, newly applied to the actuators since they can now hold a
+    commanded motion indefinitely.
+  - **`PROTOCOL.md` v2, a breaking change, not additive:** drive-frame
+    byte 3 changed from a raw 0-180 servo angle to a 3-valued
+    `actuator_cmd` (idle/extend-both/retract-both) -- a direct-angle
+    protocol is fundamentally incompatible with home-switch-based
+    homing, which needs a command, not a position. Telemetry frame grew
+    from 5 to 7 bytes to carry both probes' soil readings plus a
+    status-flags byte encoding watchdog state, both home-switch states,
+    and both actuators' motion states.
+  - `pi/protocol.py` and `pi/test_protocol.py` updated to match; all 7
+    unit tests pass (`python3 test_protocol.py`).
+  - `pi/drive_controller.py`: LB (held) = extend both, RB (held) =
+    retract both, replacing the old one-shot raw-angle buttons;
+    actuators forced idle on controller disconnect, same as drive
+    speed. Button indices (LB=4, RB=5) are an UNCONFIRMED common-SDL
+    guess, not yet verified with `debug_gamepad.py` -- flagged
+    explicitly, not silently assumed, given `TURN_AXIS` was already
+    wrong once this same way (Session 6).
+  - `pi/soil_logger.py` (new): appends every telemetry reading,
+    timestamped (UTC ISO + monotonic seconds), to a local CSV, flushed
+    after every write (the rover can lose power at any time in the
+    field) -- satisfies "record the data so I can pull later" without
+    building a live dashboard, per this project's scope discipline.
+    Smoke-tested manually (writes a valid header + rows).
+- **Real gaps, explicitly NOT resolved this session (flagged in
+  README.md, not buried):** `ACTUATOR1/2_EXTEND_ANGLE` and
+  `_RETRACT_STEP_SIGN` are still placeholder values for BOTH units,
+  never jog-tested even once (same gap the bench project always had,
+  now doubled); the LB/RB button indices are an unverified guess; the
+  new firmware has not been compiled or flashed on real hardware yet;
+  the home-switch wiring convention is carried over from the bench
+  project, not independently re-confirmed for however the rover's
+  switches end up wired; camera snapshot/record-toggle buttons and the
+  "return home" stub (confirmed in design earlier this session) were
+  intentionally NOT built in this pass -- scoped out to focus
+  specifically on the actuator integration that was asked for.
+- Next step: jog-test both actuators for real `EXTEND_ANGLE`/
+  `RETRACT_STEP_SIGN` values, confirm LB/RB indices with
+  `debug_gamepad.py`, compile+flash the v2 firmware, bench-test the
+  actuator watchdog (pull the Pi link mid-extend/retract, confirm it
+  stops on its own), then build the still-queued camera snapshot/
+  record/home-stub buttons. After v2 is closed out: begin v3 (Pi 5
+  procurement, LiDAR procurement, WAP setup, long-range comms
+  research).
+
+## 2026-11-29 — Session 13: soil sensor hardware confirmed, GPIO-gated power added
+- User confirmed the actual soil-probe hardware (previously assumed
+  generic/capacitive in the firmware's own comments): an Icstation
+  2-pack resistive probe + LM393-style comparator breakout (AO analog,
+  DO digital-threshold, only AO used). Looked up the datasheet and
+  listing rather than relying on memory: spec'd 3.3-5V (one listing to
+  12V), <20mA draw, AO scales directly off VCC (not independently
+  regulated/clamped) -- confirmed each sensor must be powered from
+  3.3V, not 5V, or AO can exceed the ESP32 ADC's 3.3V max and risk the
+  pin.
+- Flagged a second, separate real issue: resistive probes corrode via
+  electrolysis under continuous power, unlike capacitive probes (which
+  the firmware's comments had wrongly assumed). User asked for
+  GPIO-gated power as the mitigation.
+- **Implemented in `esp32_firmware.ino`:** added
+  `ACTUATOR1/2_SOIL_POWER_PIN` (GPIO25/26, free per
+  `hardware_reference/esp32_devkitc_v4.md`'s safe-GPIO list) to switch
+  each sensor's `+` instead of tying it to 3.3V directly. Added a new
+  non-blocking `updateSoilSampling()` state machine per actuator:
+  energizes the sensor, waits `SOIL_SETTLE_MS` (20ms, an unconfirmed
+  conservative guess -- no settle time found in either datasheet),
+  takes one `analogRead()`, caches it in `Actuator.lastSoilRaw`,
+  de-energizes, repeats every `SOIL_SAMPLE_INTERVAL_MS` (200ms).
+  Deliberately non-blocking (no `delay()`), matching the rest of this
+  firmware's design -- a blocking settle delay would have stalled
+  actuator stepping and watchdog checking on every sample cycle.
+  `sendTelemetryIfDue()` now reads the cached value instead of calling
+  `analogRead()` directly, decoupling the sensor's own gate/settle
+  timing from the telemetry cadence.
+- Flagged, not silently resolved: driving ~20mA directly from a GPIO is
+  within the ESP32's absolute per-pin max (40mA) but above the
+  commonly-cited continuous-drive recommendation (~12mA); duty-cycled
+  at ~10% here, judged reasonable but not verified-safe. Documented a
+  MOSFET high-side switch as the fallback if brownout/ADC noise shows
+  up in practice.
+- Updated `README.md` with the confirmed sensor hardware facts, the
+  wiring requirement (`+` to the gate pin, not a rail), and an added
+  pre-flight checklist item. No protocol change needed -- this is
+  internal to the ESP32 side; the Pi never sees raw sensor power state,
+  only the same soil ADC values as before.
+- Next step: unchanged from Session 12 (jog-test both actuators,
+  confirm LB/RB button indices, compile+flash, bench-test actuator
+  watchdog) -- plus now also confirm each sensor's wiring matches the
+  gated-power pinout before first power-up.

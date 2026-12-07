@@ -8,41 +8,107 @@ for why: the agent currently models one spec -> one board -> one file,
 and this project needs two boards that agree on a shared serial
 protocol, which isn't something to hand to an LLM per-side independently.
 
+## Versioning
+- **v2 (current build target):** 4WD skid-steer drivetrain + two
+  home-switch-homed linear soil-probe actuators (combined gamepad
+  control) + soil-data logging to a pullable local file. No LiDAR, no
+  autonomy, home-WiFi range only.
+- **v3 (next, decided 2026-11-28 — intended as the beta launch):**
+  upgrade compute to a Raspberry Pi 5 (decided against splitting
+  compute across 2x Pi Zero 2 W for LiDAR/SLAM — see PROGRESS.md
+  Session 12 for why that was rejected as a half-measure), add 360°
+  2D LiDAR for autonomy/mapping, scale from 2 to up to 4 linear
+  actuators, add a rover-hosted WiFi access point so it can run outside
+  home WiFi range, and add longer-range command/telemetry links
+  (hardware/antenna/controller choice not yet made) to support running
+  either autonomous or FPV away from home WiFi.
+
 ## Layout
 ```
 rover/
   PROTOCOL.md              - the Pi<->ESP32 wire protocol. Read this first.
+                             v2 (2026-11-28): breaking change to both frame
+                             directions -- see its version history.
   wiring_diagram.md         - 4WD/dual-Sabertooth wiring block diagram.
   esp32_firmware/
-    esp32_firmware.ino      - ESP32 firmware: drive relay (now to TWO
-                               Sabertooths, front+rear axle, as of the
-                               2026-11-19 4WD conversion), watchdog, soil
-                               probe, servo. Last confirmed compile/flash
-                               was on the pre-4WD, single-Sabertooth
-                               version (user-verified 2026-10-04) — the
-                               4WD firmware change has NOT yet been
-                               compiled or flashed on real hardware.
+    esp32_firmware.ino      - ESP32 firmware: drive relay (TWO Sabertooths,
+                               front+rear axle, 4WD conversion, confirmed
+                               driving on real hardware); TWO home-switch-
+                               homed linear soil-probe actuators (combined
+                               extend/retract only, commanded by the Pi's
+                               gamepad loop -- added 2026-11-28, replacing
+                               the single un-homed probe servo that was
+                               here before); watchdog now covers actuators
+                               too. The 2026-11-28 dual-actuator version
+                               has NOT yet been compiled or flashed on
+                               real hardware -- see "Before this drives
+                               real motors" below.
   pi/
     protocol.py              - frame encode/decode, shared by drive_controller.py
-    drive_controller.py       - gamepad -> serial drive loop
+    drive_controller.py       - gamepad -> serial drive loop; LB/RB now
+                                 command both soil-probe actuators (held,
+                                 combined-only)
+    soil_logger.py             - appends timestamped soil-probe telemetry
+                                 (both probes) to a local CSV for later pull
     camera_stream.py          - live MJPEG stream for phone FPV viewing (view-only,
                                  no interaction with drive_controller.py or the ESP32 link)
-    test_protocol.py          - unit tests for protocol.py (passing)
+    debug_gamepad.py          - prints raw axis/button indices; use this to
+                                 confirm ACTUATOR_EXTEND_BUTTON/RETRACT_BUTTON
+                                 (currently unconfirmed guesses, see below)
+    test_protocol.py          - unit tests for protocol.py (passing, 7/7,
+                                 updated for the v2 frame format)
     requirements.txt
 ```
 
-## Status as of 2026-11-19 — 4WD / dual-Sabertooth conversion
-- **Drivetrain converted from 2WD to 4WD skid-steer, second Sabertooth
-  2x12 now in hand.** No native 4-channel driver exists in this power
-  class (checked the Sabertooth line and Basicmicro RoboClaw — both
-  dual-channel only), so the standard approach applies: one Sabertooth
-  per axle, FRONT (existing unit, Serial2/GPIO17) and REAR (new unit,
-  remapped Serial1/GPIO19 TX). Both axles get identical left/right
-  speed commands every frame, which is what keeps zero-turn working and
-  is why `PROTOCOL.md`'s frame format needed no change. Firmware updated
-  in `esp32_firmware.ino`; see `wiring_diagram.md` for the wiring.
-  **NOT YET compiled, flashed, or run on real hardware** — this is a
-  code/doc update only, done ahead of the physical rewiring.
+## Status as of 2026-11-28 — dual soil-probe actuators (v2 build, in progress)
+- **4WD conversion (Session 10-11 design, confirmed working on real
+  hardware this session):** physically wired, compiled, flashed, and
+  driven. One real wiring defect found and fixed: the front-right motor
+  was wired backwards (ran in reverse) -- corrected at the motor leads.
+  `rover-drive.service` and `rover-camera.service` both confirmed
+  auto-starting cleanly on boot via `journalctl` (no manual start
+  needed). Camera stream reachable in a phone browser while driving.
+- **Dual soil-probe actuators -- code built this session, NOT yet
+  compiled/flashed/tested on real hardware.** The standalone bench
+  project (home-switch homing, interruptible/dwell motion state
+  machine, non-blocking `millis()` pacing) was validated on real bench
+  hardware first, then ported into `esp32_firmware.ino` as two parallel
+  instances, replacing the single un-homed direct-angle probe servo
+  that was there before. Both are now home-switch homed and controlled
+  together (combined-only, no independent per-actuator control) by
+  holding LB (extend both) / RB (retract both) on the same Xbox
+  controller used to drive -- not a physical selector switch.
+  **Protocol v2, a breaking change** (see `PROTOCOL.md`'s version
+  history): drive-frame byte 3 changed from a raw servo angle to a
+  3-valued actuator command; the telemetry frame grew from 5 to 7 bytes
+  to carry both probes' soil readings plus both actuators' home-switch
+  and motion state. `pi/protocol.py` and `pi/test_protocol.py` updated
+  to match and all 7 unit tests pass. `pi/soil_logger.py` (new) appends
+  every telemetry reading, timestamped, to a local CSV so field data
+  can be pulled later -- no live dashboard, deliberately, per this
+  project's scope discipline.
+  **Real gaps, not yet closed:**
+  - `ACTUATOR1/2_EXTEND_ANGLE` and `_RETRACT_STEP_SIGN` in
+    `esp32_firmware.ino` are still UNCONFIRMED placeholders for BOTH
+    actuators -- carried forward from the bench project, where they
+    were also never jog-tested despite being asked about repeatedly.
+    Jog each actuator manually and set real per-unit values before
+    trusting this on the rover; a wrong sign drives an actuator into
+    its hard stop instead of toward home.
+  - `ACTUATOR_EXTEND_BUTTON`/`ACTUATOR_RETRACT_BUTTON` in
+    `drive_controller.py` (LB=4, RB=5) are an unconfirmed common-SDL
+    guess, not yet verified against this specific controller with
+    `debug_gamepad.py` -- the project already got `TURN_AXIS` wrong
+    once this same way.
+  - The new firmware has not been compiled or flashed on real
+    hardware; the home-switch wiring convention (NO contact to 3.3V,
+    `INPUT_PULLDOWN`) is carried over from the bench project's wiring,
+    not independently re-verified for however the rover's switches end
+    up wired.
+  - Camera snapshot (one-shot) and record-toggle buttons, and the
+    "return home" stub button, were confirmed in design this session
+    but intentionally NOT built in this pass -- this pass scoped to
+    the actuator integration specifically. Still queued.
 - **Resolved (2026-11-19, user-confirmed):** the hardware E-stop relay's
   cut covers BOTH Sabertooths' power feed. The REAR unit's DIP switches
   are set identically to the FRONT unit's. Note what this does and
@@ -188,6 +254,9 @@ rather than gating the demo. Revisit before any driving beyond a
 controlled demo setting.
 
 ## Flashing the ESP32 side
+**Not yet done for the 2026-11-28 dual-actuator firmware** — these are
+the same steps that were already run successfully for the 4WD version;
+repeat them for the current `esp32_firmware.ino` before trusting it.
 1. Install the `esp32:esp32` arduino-cli core and the `ESP32Servo`
    library (see comments at the top of `esp32_firmware.ino`).
 2. Compile and verify clean: `arduino-cli compile --fqbn esp32:esp32:esp32 esp32_firmware/`
@@ -269,3 +338,50 @@ on an analog pin, not a digital input — confirm which before wiring.
   prototype" above — but the 4WD change is a new reason to reconsider
   that, since a watchdog or E-stop failure on a 4-motor rover is a
   bigger physical event than on the original 2-motor one.)
+
+## Before trusting the dual soil-probe actuators (2026-11-28 build)
+- Jog-test each actuator manually and set real
+  `ACTUATOR1/2_EXTEND_ANGLE` / `_RETRACT_STEP_SIGN` values in
+  `esp32_firmware.ino` — still unconfirmed placeholders (90 / -1) for
+  BOTH units, carried forward unverified from the bench project.
+- Confirm `ACTUATOR_EXTEND_BUTTON`/`ACTUATOR_RETRACT_BUTTON` (currently
+  guessed as 4/5) against this specific controller with
+  `pi/debug_gamepad.py` — hold LB/RB and read the printed button index.
+- Confirm each home switch is actually wired NO-contact-to-3.3V (not
+  to GND) — the firmware sets `INPUT_PULLDOWN` and treats HIGH as
+  home, matching the bench project's wiring convention, not
+  independently re-verified for the rover-mounted switches.
+- Compile and flash the updated firmware (not yet done on real
+  hardware), then bench-test its watchdog behavior specifically: start
+  an extend or retract, unplug the Pi link mid-motion, confirm the
+  actuator stops (not just the drivetrain) within ~400ms on its own.
+- Re-run `pi/test_protocol.py` after pulling (already passing, 7/7, as
+  of this change) to confirm nothing regressed before relying on it.
+
+## Soil sensors (confirmed hardware, 2026-11-29)
+Both soil probes are **resistive** probes with an LM393-style
+comparator breakout (Icstation 2-pack, AO analog + DO digital-
+threshold outputs; only AO is used here). Confirmed from the
+datasheet/listing: spec'd 3.3-5V (some listings to 12V), <20mA draw,
+AO scales directly off VCC (not independently regulated) — so each
+sensor's `+` wire **must** go to its `ACTUATORx_SOIL_POWER_PIN` (GPIO25
+/ GPIO26), never straight to a 5V rail, or AO can exceed the ESP32
+ADC's 3.3V max.
+
+**GPIO-gated power added this session for corrosion mitigation** (a
+real risk specific to resistive probes — continuous power causes
+electrolysis at the bare metal prongs). Each sensor is powered only
+for `SOIL_SETTLE_MS` (20ms, a conservative unconfirmed guess — no
+datasheet states a settle time) once every `SOIL_SAMPLE_INTERVAL_MS`
+(200ms), non-blocking, then de-energized. `sendTelemetryIfDue()` now
+reads a cached value rather than calling `analogRead()` directly.
+Driving the sensor's ~20mA directly from a GPIO is within the ESP32's
+absolute per-pin max but above the commonly-cited *continuous* drive
+recommendation — duty-cycled at ~10% here, which is a reasonable
+judgment call, not a verified-safe spec. If you see ADC noise or
+brownout symptoms, switch to a small logic-level MOSFET as a high-side
+switch instead of driving the sensor directly from the GPIO.
+
+Add to the pre-flight checklist above: confirm each sensor's `+` is
+wired to its gate pin (25/26), not a 3.3V/5V rail directly, before
+powering on.

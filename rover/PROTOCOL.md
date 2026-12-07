@@ -18,6 +18,19 @@ speed values, not one per wheel, so going from 2 to 4 motors is purely
 an ESP32-side wiring/relay change. See `esp32_firmware.ino` and
 `rover/wiring_diagram.md` for the two-Sabertooth wiring.
 
+**Dual-actuator note (added 2026-11-28, BREAKING CHANGE to the drive
+frame's byte 3, and to the whole telemetry frame):** the single
+un-homed probe servo is gone, replaced by two home-switch-homed linear
+actuators (soil probes), controlled together as a single combined
+unit (no independent per-actuator control — one button pair extends or
+retracts both, driven by the same Xbox controller used to drive the
+rover, not a physical selector switch). This could not be done as an
+additive change: the old byte 3 (`servo_cmd`, a raw 0-180 angle) is
+fundamentally incompatible with home-switch-based homing, which needs
+a *command*, not a *position* — the ESP32, not the Pi, now owns how
+many degrees and how fast. See `esp32_firmware.ino`'s file header for
+the still-UNCONFIRMED per-actuator jog values this depends on.
+
 ## Physical link
 USB, Pi to ESP32's onboard USB-serial bridge (ESP32 UART0 / GPIO1 TX,
 GPIO3 RX — see `hardware_reference/esp32_devkitc_v4.md`). Appears on the
@@ -43,15 +56,21 @@ arrived" as its liveness signal (see Watchdog below), so this frame
 doubles as the heartbeat. Do not suppress sending just because the
 command is unchanged from last time.
 
-5 bytes, fixed length:
+5 bytes, fixed length (unchanged length — only byte 3's meaning changed
+2026-11-28):
 
 | Byte | Name          | Type        | Meaning                                                                 |
 |------|---------------|-------------|--------------------------------------------------------------------------|
 | 0    | SYNC          | uint8       | Always `0xAA`. Marks the start of a frame.                               |
 | 1    | left_speed    | int8        | -100..100. Percent of max speed, left-side motor. Negative = reverse.    |
 | 2    | right_speed   | int8        | -100..100. Percent of max speed, right-side motor. Negative = reverse.   |
-| 3    | servo_cmd     | uint8       | 0-180 = target servo angle (degrees). 255 = "no change" (leave as-is).   |
+| 3    | actuator_cmd  | uint8       | `0` = idle, `1` = extend both actuators, `2` = retract both actuators. Any other value is treated as idle by the firmware (fails safe). |
 | 4    | checksum      | uint8       | `(byte1 + byte2 + byte3) & 0xFF` — additive checksum, see note below.    |
+
+Both soil-probe actuators always receive the same command — there is
+no byte for commanding them independently. Send this byte every frame,
+same as left/right speed; the ESP32 has no notion of "hold the last
+actuator command," it acts on whatever byte 3 says *this* frame.
 
 Total: 5 bytes = ~0.4ms of airtime at 115200 baud (~8600 bytes/sec), so a
 20ms cadence has enormous margin — this is not a bandwidth-constrained
@@ -75,20 +94,40 @@ start looking.
 Sent at **5 Hz (every 200 ms)** — this is status reporting, not a control
 loop, so it doesn't need drive-frame cadence.
 
-5 bytes, fixed length:
+**7 bytes, fixed length (grew from 5, 2026-11-28, to carry two soil
+readings and both actuators' home/motion status instead of one soil
+reading):**
 
 | Byte | Name            | Type   | Meaning                                                          |
 |------|-----------------|--------|-------------------------------------------------------------------|
 | 0    | SYNC            | uint8  | Always `0xBB` (different from the drive frame's `0xAA` so a byte stream can't be ambiguous about which direction/frame type it's looking at mid-resync). |
-| 1    | soil_raw_high   | uint8  | High byte of the 12-bit raw ADC soil reading (0-4095).            |
-| 2    | soil_raw_low    | uint8  | Low byte of the same reading.                                     |
-| 3    | status_flags    | uint8  | Bit 0: watchdog currently tripped (1 = ESP32 is in forced-stop). Bits 1-7 reserved, send 0. |
-| 4    | checksum        | uint8  | `(byte1 + byte2 + byte3) & 0xFF`, same scheme as the drive frame.  |
+| 1    | soil1_raw_high  | uint8  | High byte of actuator 1's 12-bit raw ADC soil reading (0-4095).   |
+| 2    | soil1_raw_low   | uint8  | Low byte of the same reading.                                     |
+| 3    | soil2_raw_high  | uint8  | High byte of actuator 2's 12-bit raw ADC soil reading (0-4095).   |
+| 4    | soil2_raw_low   | uint8  | Low byte of the same reading.                                     |
+| 5    | status_flags    | uint8  | See bit layout below.                                             |
+| 6    | checksum        | uint8  | `(byte1 + byte2 + byte3 + byte4 + byte5) & 0xFF` — additive checksum over all 5 payload bytes, same scheme as the drive frame just over more bytes. |
 
-`status_flags` bit 0 exists so the Pi-side UI can show "link OK but
-ESP32 stopped itself" distinctly from "no telemetry at all" — the two
-have different causes (watchdog trip vs. USB unplugged) and a person
-driving the rover should be able to tell them apart at a glance.
+`status_flags` bit layout:
+
+| Bit(s) | Meaning |
+|--------|---------|
+| 0      | Watchdog currently tripped (1 = ESP32 is in forced-stop, drivetrain AND actuators). |
+| 1      | Actuator 1 home-switch state (1 = home/retracted). |
+| 2      | Actuator 2 home-switch state (1 = home/retracted). |
+| 3-4    | Actuator 1 motion state: `0`=idle, `1`=extending, `2`=retracting, `3`=dwell (mid-reversal pause). |
+| 5-6    | Actuator 2 motion state, same encoding. |
+| 7      | Reserved, send 0. |
+
+Bit 0 exists so the Pi-side UI can show "link OK but ESP32 stopped
+itself" distinctly from "no telemetry at all" — the two have different
+causes (watchdog trip vs. USB unplugged) and a person driving the
+rover should be able to tell them apart at a glance. The home/motion
+bits exist so the Pi (and any logging built on top of it) can tell a
+genuinely-idle actuator apart from one stuck mid-retract because its
+home switch never triggered — see `ACTUATOR_MAX_RETRACT_STEPS` in
+`esp32_firmware.ino`, which stops trying but does NOT clear or retry
+on its own.
 
 ## Watchdog (the actual safety mechanism)
 
@@ -103,6 +142,12 @@ safety never depends on the Pi being alive.
   Sabertooth neutral bytes, since Sabertooth's own serial timeout will
   also cut the motors if it stops hearing from the ESP32, but the ESP32
   doesn't rely on that; it actively commands stop.
+- **Extended 2026-11-28:** the same timeout also forces both actuators'
+  desired motion to idle, overriding whatever `actuator_cmd` was last
+  received, for as long as the watchdog stays tripped. A hung Pi must
+  not be able to leave an actuator extending or retracting with nothing
+  watching it — same reasoning as the drivetrain stop, applied to the
+  actuators.
 - This check lives entirely in the ESP32's own loop, independent of
   anything the Pi does. A hung or rebooting Pi simply stops sending
   frames; the ESP32 notices via its own clock and stops the motors on its
@@ -126,4 +171,13 @@ the assumption the Pi will always behave correctly; it won't, that's the
 whole premise of this project's architecture.
 
 ## Version
-v1 — 2026-10-04. No prior versions; this is the first definition.
+- v1 — 2026-10-04. No prior versions; this is the first definition.
+- v2 — 2026-11-28. **Breaking.** Drive frame byte 3 changed from a raw
+  servo angle (`servo_cmd`) to a 3-valued actuator command
+  (`actuator_cmd`). Telemetry frame grew from 5 to 7 bytes to carry two
+  soil readings and both actuators' home/motion state instead of one
+  soil reading. Both `esp32_firmware.ino` and `pi/protocol.py` must be
+  running matching versions — there is no version byte in the frame
+  itself, so a mismatched pair will misparse silently rather than
+  erroring. (4WD, 2026-11-19, is not listed as a version bump above
+  since it changed neither frame's byte layout, only ESP32-side wiring.)
